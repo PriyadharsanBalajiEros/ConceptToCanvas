@@ -1,0 +1,35 @@
+{
+  "source_pdf": "fegp102.pdf",
+  "subtopics": [
+    {
+      "title": "fegp102.pdf Topic 1",
+      "content": "In this chapter, we will explore some of the most basic ideas of\ngeometry including points, lines, rays, line segments and angles.\nThese ideas form the building blocks of \u2018plane geometry\u2019, and will\nhelp us in understanding more advanced topics in geometry such as\nthe construction and analysis of different shapes.",
+      "equations": [],
+      "misconception": "Students may rush the concept and miss why each step follows."
+    },
+    {
+      "title": "fegp102.pdf Topic 2",
+      "content": "Mark a dot on the paper with a sharp tip of a pencil. The sharper the\ntip, the thinner will be the dot. This tiny dot will give you an idea of\na point. A point determines a precise location, but it has no length,\nbreadth or height. Some models for a point are given below.",
+      "equations": [],
+      "misconception": "Students may rush the concept and miss why each step follows."
+    },
+    {
+      "title": "fegp102.pdf Topic 3",
+      "content": "If you mark three points on a piece of paper,\nyou may be required to distinguish these three\npoints. For this purpose, each of the three points\nmay be denoted by a single capital letter such as",
+      "equations": [],
+      "misconception": "Students may rush the concept and miss why each step follows."
+    },
+    {
+      "title": "fegp102.pdf Topic 4",
+      "content": "Z, P and T. These points are read as \u2018Point Z\u2019, \u2018Point P\u2019 and \u2018Point T\u2019. Of\ncourse, the dots represent precise locations and must be imagined to be\ninvisibly thin.",
+      "equations": [],
+      "misconception": "Students may rush the concept and miss why each step follows."
+    },
+    {
+      "title": "fegp102.pdf Topic 5",
+      "content": "Fold a piece of paper and unfold it. Do you\nsee a crease? This gives the idea of a line\nsegment. It has two end points, A and B.\nMark any two points A and B on a sheet of\npaper. Try to connect A to B by various\nroutes (Fig. 2.1).\nWhat is the shortest route from A to B?\nThis shortest path from point A to Point B\n(including A and B) as shown here is called\nthe line segment from A to B. It is denoted by\neither AB or BA. The points A and B are called\nthe end points of the line segment AB.",
+      "equations": [],
+      "misconception": "Students may rush the concept and miss why each step follows."
+    }
+  ]
+}
