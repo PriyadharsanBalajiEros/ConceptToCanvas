@@ -30,8 +30,9 @@ class PipelineConfig:
     render_quality: str = "m"
     max_pdfs: int | None = None
     use_marker: bool = False
-    use_llm: bool = False
+    use_llm: bool = True
     use_tts: bool = False
+    allow_llm_fallback: bool = False
 
     @property
     def markdown_dir(self) -> Path:
@@ -53,6 +54,10 @@ class PipelineConfig:
     def videos_dir(self) -> Path:
         return self.work_dir / "Videos"
 
+    @property
+    def images_dir(self) -> Path:
+        return self.work_dir / "Images"
+
     def ensure_dirs(self) -> None:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.markdown_dir.mkdir(parents=True, exist_ok=True)
@@ -60,3 +65,4 @@ class PipelineConfig:
         self.scripts_dir.mkdir(parents=True, exist_ok=True)
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         self.videos_dir.mkdir(parents=True, exist_ok=True)
+        self.images_dir.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Manim / Media outputs
+media/
+Claude/media/
+
+# Workspace / Generated Directories
+WorkDir_*/
+WorkDir_C12_FreshRun/
+
+# OS
+.DS_Store

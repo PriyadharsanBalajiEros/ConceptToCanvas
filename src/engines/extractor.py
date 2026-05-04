@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
-
-import torch
 
 from src.core.config import PipelineConfig
 
@@ -15,68 +12,19 @@ class ExtractionEngine:
     def __init__(self, config: PipelineConfig):
         self.config = config
         self.config.ensure_dirs()
-        self.converter = self._init_marker()
-        self.tokenizer = None
-        self.model = None
-        self._init_llm()
-
-    def _init_marker(self):
-        if not self.config.use_marker:
-            print("Marker disabled by config.")
-            return None
-        try:
-            print("Loading Marker PDF models (this may take a minute)...")
-            from marker.converters.pdf import PdfConverter
-            from marker.models import create_model_dict
-
-            artifact_dict = create_model_dict()
-            print("Marker models loaded.")
-            return PdfConverter(artifact_dict=artifact_dict)
-        except Exception as exc:
-            print(f"Marker unavailable: {exc}")
-            return None
+        self.converter = None
+        print("Using pdftext + rendered page images for extraction.")
 
     def _init_llm(self) -> None:
-        if not self.config.use_llm:
-            print("Extraction LLM disabled, using heuristic topic extraction.")
-            return
-        try:
-            from transformers import AutoModelForCausalLM, AutoTokenizer
+        print("Gemma extraction is skipped; using structured textbook extraction for better stability.")
 
-            if not self.config.model_dir.exists():
-                print(f"Model directory {self.config.model_dir} does not exist. Skipping LLM.")
-                return
+    def extract_pdf_content(self, pdf_path: Path) -> tuple[str, list[str], list[dict[str, Any]]]:
+        from pdftext.extraction import paginated_plain_text_output
 
-            print(f"Loading extraction model from {self.config.model_dir} ...")
-            self.tokenizer = AutoTokenizer.from_pretrained(str(self.config.model_dir), trust_remote_code=True)
-            self.model = AutoModelForCausalLM.from_pretrained(
-                str(self.config.model_dir),
-                torch_dtype=torch.bfloat16,
-                device_map="auto",
-                trust_remote_code=True,
-            )
-            self.model.eval()
-            print("Extraction LLM ready.")
-        except Exception as exc:
-            print(f"LLM unavailable, using heuristic topic extraction: {exc}")
-            self.tokenizer = None
-            self.model = None
-
-    def pdf_to_markdown(self, pdf_path: Path) -> str:
-        if self.converter is not None:
-            rendered = self.converter(str(pdf_path))
-            return rendered.markdown
-
-        command = ["pdftotext", str(pdf_path), "-"]
-        try:
-            completed = subprocess.run(command, check=True, capture_output=True, text=True)
-            return completed.stdout
-        except FileNotFoundError:
-            try:
-                from pdftext.extraction import plain_text_output
-                return plain_text_output(str(pdf_path))
-            except ImportError:
-                return "PDF extraction failed: no tools available."
+        page_texts = paginated_plain_text_output(str(pdf_path))
+        markdown_text = "\n\n".join(page_texts)
+        figure_assets = self._render_relevant_pages(pdf_path, page_texts)
+        return markdown_text, page_texts, figure_assets
 
     def _extract_json_string(self, text: str) -> str | None:
         fenced = re.search(r"```(?:json)?\s*(\{.*\}|\[.*\])\s*```", text, re.DOTALL)
@@ -90,155 +38,185 @@ class ExtractionEngine:
                 return text[start : end + 1]
         return None
 
-    def _generate_text(self, system_prompt: str, user_prompt: str, max_new_tokens: int = 2048) -> str:
-        if self.model is None or self.tokenizer is None:
-            raise RuntimeError("LLM not initialized")
-
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
-        prompt = self.tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
+    def _clean_title(self, text: str) -> str:
+        return " ".join(
+            text.replace("**", "").replace("__", "").replace("*", "").replace("_", "").split()
         )
-        inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
-        with torch.no_grad():
-            outputs = self.model.generate(
-                **inputs,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                pad_token_id=self.tokenizer.eos_token_id,
-            )
-        new_tokens = outputs[0][inputs["input_ids"].shape[-1] :]
-        return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+
+    def _split_into_chunks(self, text: str, max_sentences: int = 5) -> list[str]:
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+        if not sentences:
+            return []
+        chunks = []
+        for index in range(0, len(sentences), max_sentences):
+            chunks.append(" ".join(sentences[index : index + max_sentences]))
+        return chunks
+
+    def _extract_figure_mentions(self, markdown_text: str) -> list[dict[str, str]]:
+        figures: list[dict[str, str]] = []
+        patterns = [
+            r"!\[(?P<alt>[^\]]*)\]\((?P<path>[^)]+)\)",
+            r"(?P<label>Figure\s+\d+[A-Za-z0-9.\-]*)[:\s-]+(?P<caption>[^\n]+)",
+            r"(?P<label>Fig\.\s*\d+[A-Za-z0-9.\-]*)[:\s-]+(?P<caption>[^\n]+)",
+        ]
+        for pattern in patterns:
+            for match in re.finditer(pattern, markdown_text, re.IGNORECASE):
+                group_dict = match.groupdict()
+                figures.append(
+                    {
+                        "label": (group_dict.get("label") or group_dict.get("alt") or "Figure").strip(),
+                        "caption": (group_dict.get("caption") or group_dict.get("alt") or "").strip(),
+                        "path": (group_dict.get("path") or "").strip(),
+                    }
+                )
+        unique = []
+        seen = set()
+        for figure in figures:
+            key = (figure["label"], figure["caption"], figure["path"])
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(figure)
+        return unique[:20]
+
+    def _page_needs_snapshot(self, text: str) -> bool:
+        lowered = text.lower()
+        keywords = [
+            "figure",
+            "fig.",
+            "table",
+            "diagram",
+            "picture",
+            "image",
+            "map",
+            "graph",
+            "chart",
+        ]
+        return any(keyword in lowered for keyword in keywords)
+
+    def _render_relevant_pages(self, pdf_path: Path, page_texts: list[str]) -> list[dict[str, Any]]:
+        import pypdfium2 as pdfium
+
+        output_dir = self.config.images_dir / pdf_path.stem
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        pdf = pdfium.PdfDocument(str(pdf_path))
+        assets: list[dict[str, Any]] = []
+        try:
+            for page_index, page_text in enumerate(page_texts):
+                if not self._page_needs_snapshot(page_text):
+                    continue
+                page = pdf[page_index]
+                bitmap = page.render(scale=2)
+                image = bitmap.to_pil()
+                image_path = output_dir / f"page_{page_index + 1:03d}.png"
+                image.save(image_path)
+                assets.append(
+                    {
+                        "page": page_index + 1,
+                        "path": str(image_path),
+                        "caption": "Snapshot of a textbook page containing a figure, table, or visual explanation.",
+                    }
+                )
+        finally:
+            pdf.close()
+        return assets[:20]
+
+    def _build_book_context(self, markdown_text: str, figure_assets: list[dict[str, Any]]) -> dict[str, Any]:
+        figures = self._extract_figure_mentions(markdown_text)
+        equations = re.findall(r"\$([^$]+)\$", markdown_text)[:20]
+        paragraphs = [p.strip() for p in markdown_text.split("\n\n") if len(p.strip()) > 80]
+        return {
+            "figures": figures,
+            "page_images": figure_assets,
+            "equations": equations,
+            "text_preview": paragraphs[:12],
+        }
 
     def _heuristic_subtopics(self, markdown_text: str, pdf_name: str) -> list[dict[str, Any]]:
         sections: list[dict[str, Any]] = []
-        pattern = re.compile(r"^\s{0,3}(#{1,6}\s+.+)$", re.MULTILINE)
-        headings = list(pattern.finditer(markdown_text))
+        headings = list(re.finditer(r"^\s{0,3}(#{1,6}\s+.+)$", markdown_text, re.MULTILINE))
+        figures = self._extract_figure_mentions(markdown_text)
 
         if headings:
             for index, match in enumerate(headings):
-                heading = match.group(1).lstrip("#").strip()
-                heading = heading.replace("**", "").replace("__", "").replace("*", "").replace("_", "")
-                
+                heading = self._clean_title(match.group(1).lstrip("#").strip())
                 start = match.end()
                 end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown_text)
                 body = markdown_text[start:end].strip()
-                
-                # Split into paragraphs and take the most meaningful one
-                paragraphs = [p.strip() for p in body.split("\n\n") if len(p.strip()) > 50]
-                if paragraphs:
-                    # Take first paragraph, limit to 4 sentences
-                    sentences = re.split(r'(?<=[.!?])\s+', paragraphs[0])
-                    summary = " ".join(sentences[:4])
-                else:
-                    summary = "Detailed exploration of " + heading
-
-                if len(body) < 15:
+                if len(body) < 30:
                     continue
+                chunks = self._split_into_chunks(body, max_sentences=4)
+                figure_context = [f for f in figures if heading.lower()[:20] in f"{f['label']} {f['caption']}".lower()]
                 sections.append(
                     {
                         "title": heading,
-                        "content": summary,
-                        "equations": re.findall(r"\$([^$]+)\$", body)[:3],
-                        "misconception": "Ensure you follow each logical step carefully.",
+                        "content": chunks[:2],
+                        "full_coverage_points": chunks[:5],
+                        "equations": re.findall(r"\$([^$]+)\$", body)[:5],
+                        "figure_notes": figure_context[:3],
+                        "misconception": "Students may understand the words but miss the underlying pattern or relation.",
+                        "animation_goal": "Use motion, transformation, and a concrete example to explain the idea.",
                     }
                 )
 
         if not sections:
-            # Fallback if no headings found
             paragraphs = [p.strip() for p in markdown_text.split("\n\n") if len(p.strip()) > 100]
             for index, paragraph in enumerate(paragraphs[:8], start=1):
-                sentences = re.split(r'(?<=[.!?])\s+', paragraph)
-                summary = " ".join(sentences[:3])
+                chunks = self._split_into_chunks(paragraph, max_sentences=3)
                 sections.append(
                     {
                         "title": f"Key Section {index}",
-                        "content": summary,
-                        "equations": re.findall(r"\$([^$]+)\$", paragraph)[:3],
-                        "misconception": "Check the assumptions made in this proof or explanation.",
+                        "content": chunks[:2],
+                        "full_coverage_points": chunks[:4],
+                        "equations": re.findall(r"\$([^$]+)\$", paragraph)[:4],
+                        "figure_notes": figures[:2] if index == 1 else [],
+                        "misconception": "Students may memorize the statement without seeing why it works.",
+                        "animation_goal": "Illustrate the idea step by step with one intuitive visual example.",
                     }
                 )
 
         return sections or [
             {
                 "title": "Introduction",
-                "content": markdown_text[:3000],
+                "content": self._split_into_chunks(markdown_text[:3000], max_sentences=3),
+                "full_coverage_points": self._split_into_chunks(markdown_text[:5000], max_sentences=3),
                 "equations": [],
-                "misconception": "General overview topic.",
+                "figure_notes": figures[:2],
+                "misconception": "This chapter needs a gentle setup before formal details.",
+                "animation_goal": "Start with a motivating visual and then move into the text explanation.",
             }
         ]
 
-    def extract_subtopics(self, markdown_text: str, pdf_name: str) -> dict[str, Any]:
-        if self.model is None or self.tokenizer is None:
-            return {
-                "source_pdf": pdf_name,
-                "subtopics": self._heuristic_subtopics(markdown_text, pdf_name),
-            }
-
-        prompt = f"""
-Analyze the following NCERT chapter content and extract a structured list of teachable subtopics.
-
-Return valid JSON only with this schema:
-{{
-  "source_pdf": "{pdf_name}",
-  "subtopics": [
-    {{
-      "title": "subtopic title",
-      "content": "2-5 sentence explanation",
-      "equations": ["latex or plain math"],
-      "misconception": "one common student misunderstanding"
-    }}
-  ]
-}}
-
-Keep the number of subtopics between 3 and 10.
-Chapter content:
-{markdown_text[:15000]}
-"""
-        try:
-            raw_output = self._generate_text(
-                "You are an expert curriculum designer. Output only valid JSON.",
-                prompt,
-                max_new_tokens=4000,
-            )
-            extracted = self._extract_json_string(raw_output)
-            if extracted:
-                data = json.loads(extracted)
-                if isinstance(data.get("subtopics"), list) and data["subtopics"]:
-                    data["source_pdf"] = pdf_name
-                    return data
-        except Exception as exc:
-            print(f"LLM extraction failed: {exc}")
-
-        print("Falling back to heuristic extraction.")
+    def extract_subtopics(self, markdown_text: str, pdf_name: str, figure_assets: list[dict[str, Any]]) -> dict[str, Any]:
+        book_context = self._build_book_context(markdown_text, figure_assets)
         return {
             "source_pdf": pdf_name,
+            "book_context": book_context,
             "subtopics": self._heuristic_subtopics(markdown_text, pdf_name),
         }
 
     def process_directory(self) -> None:
-        pdf_files = sorted(self.config.input_dir.glob("*.pdf"))
+        input_path = self.config.input_dir
+        if input_path.is_file():
+            pdf_files = [input_path] if input_path.suffix.lower() == ".pdf" else []
+            source_label = str(input_path)
+        else:
+            pdf_files = sorted(input_path.glob("*.pdf"))
+            source_label = str(input_path)
         if self.config.max_pdfs is not None:
             pdf_files = pdf_files[: self.config.max_pdfs]
 
-        print(f"Found {len(pdf_files)} PDF(s) in {self.config.input_dir}")
+        print(f"Found {len(pdf_files)} PDF(s) in {source_label}")
         for pdf_file in pdf_files:
             markdown_path = self.config.markdown_dir / f"{pdf_file.stem}.md"
             json_path = self.config.json_dir / f"{pdf_file.stem}.json"
-            
-            # Skip if already processed to save time/compute if restarting
-            if markdown_path.exists() and json_path.exists():
-                print(f"Skipping {pdf_file.name} (already processed)")
-                continue
 
             print(f"Processing {pdf_file.name} ...")
-            markdown_content = self.pdf_to_markdown(pdf_file)
+            markdown_content, page_texts, figure_assets = self.extract_pdf_content(pdf_file)
             markdown_path.write_text(markdown_content, encoding="utf-8")
 
-            structured = self.extract_subtopics(markdown_content, pdf_file.name)
+            structured = self.extract_subtopics(markdown_content, pdf_file.name, figure_assets)
+            structured["page_count"] = len(page_texts)
             json_path.write_text(json.dumps(structured, indent=2), encoding="utf-8")
             print(f"Saved {markdown_path.name} and {json_path.name}")

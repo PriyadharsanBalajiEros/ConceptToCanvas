@@ -62,8 +62,9 @@ class RenderEngine:
         print(f"Rendering {script_path.name} with command: {' '.join(command)}")
         result = subprocess.run(command, capture_output=True, text=True)
         if result.returncode != 0:
-            print(f"Manim Error for {script_path.name}:\n{result.stderr}")
-            raise RuntimeError(f"Manim render failed for {script_path.name}")
+            error_text = (result.stderr or result.stdout or "").strip()
+            print(f"Manim Error for {script_path.name}:\n{error_text}")
+            raise RuntimeError(f"Manim render failed for {script_path.name}:\n{error_text}")
 
         rendered = self._find_rendered_video(output_name)
         if rendered is None:
@@ -104,35 +105,44 @@ class RenderEngine:
         print(f"Combining audio and video into {final_path.name}")
         subprocess.run(command_simple, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def process_script(self, script_path: Path) -> None:
+        base_name = script_path.stem
+        audio_path = self.config.audio_dir / f"{base_name}.wav"
+        final_path = self.config.videos_dir / f"{base_name}_final.mp4"
+        output_name = f"{base_name}_raw.mp4"
+
+        narration = self._extract_narration(script_path)
+        has_audio = False
+        if self.tts is not None:
+            try:
+                print(f"Generating narration for {base_name} ...")
+                has_audio = self.generate_narration(narration, audio_path)
+            except Exception as exc:
+                print(f"Narration generation failed for {base_name}: {exc}")
+
+        rendered_path = self.render_manim(script_path, output_name)
+        if has_audio and audio_path.exists():
+            self.combine_audio_video(rendered_path, audio_path, final_path)
+            print(f"Successfully created final video: {final_path.name}")
+        else:
+            shutil.copy2(rendered_path, final_path)
+            print(f"Rendered video without audio: {final_path.name}")
+
+        if rendered_path.exists():
+            rendered_path.unlink()
+
     def process_scripts(self) -> None:
         scripts = sorted(self.config.scripts_dir.glob("*_full.py"))
         print(f"Found {len(scripts)} combined script(s) in {self.config.scripts_dir}")
         for script_path in scripts:
-            base_name = script_path.stem
-            audio_path = self.config.audio_dir / f"{base_name}.wav"
-            final_path = self.config.videos_dir / f"{base_name}_final.mp4"
-            output_name = f"{base_name}_raw.mp4"
-
-            if final_path.exists():
-                print(f"Skipping {final_path.name} (already rendered)")
-                continue
-
-            narration = self._extract_narration(script_path)
-            has_audio = False
-            if self.tts is not None:
-                try:
-                    print(f"Generating narration for {base_name} ...")
-                    has_audio = self.generate_narration(narration, audio_path)
-                except Exception as exc:
-                    print(f"Narration generation failed for {base_name}: {exc}")
-
             try:
-                rendered_path = self.render_manim(script_path, output_name)
-                if has_audio and audio_path.exists():
-                    self.combine_audio_video(rendered_path, audio_path, final_path)
-                    print(f"Successfully created final video: {final_path.name}")
-                else:
-                    shutil.copy2(rendered_path, final_path)
-                    print(f"Rendered video without audio: {final_path.name}")
+                self.process_script(script_path)
             except Exception as exc:
                 print(f"Process failed for {script_path.name}: {exc}")
+
+        # Final cleanup of Manim directories to ensure only consolidated videos remain
+        for folder in ["videos", "images", "Tex", "texts"]:
+            folder_path = self.config.videos_dir / folder
+            if folder_path.exists() and folder_path.is_dir():
+                print(f"Cleaning up intermediate folder: {folder}")
+                shutil.rmtree(folder_path, ignore_errors=True)
