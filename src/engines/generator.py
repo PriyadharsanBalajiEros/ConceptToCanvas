@@ -126,6 +126,106 @@ class ManimGenerator:
         parts = [part.strip() for part in re.split(r'(?<=[.!?])\s+', text) if part.strip()]
         return parts[:max_items]
 
+    def _should_chunk_book(self, data: dict[str, Any]) -> bool:
+        subtopics = data.get("subtopics", [])
+        page_count = int(data.get("page_count") or 0)
+        return len(subtopics) > 10 or page_count > 20
+
+    def _chunk_subtopics(self, subtopics: list[dict[str, Any]], chunk_size: int = 6) -> list[list[dict[str, Any]]]:
+        return [subtopics[index : index + chunk_size] for index in range(0, len(subtopics), chunk_size)]
+
+    def _extract_json_payload(self, text: str) -> Any:
+        json_blob = re.search(r"```json\s*(.*?)```", text, re.DOTALL)
+        payload = json_blob.group(1).strip() if json_blob else text.strip()
+        start = payload.find("[")
+        end = payload.rfind("]")
+        if start != -1 and end != -1 and end > start:
+            payload = payload[start : end + 1]
+        return json.loads(payload)
+
+    def _generate_storyboard_chunk(
+        self,
+        chunk_subtopics: list[dict[str, Any]],
+        book_context: dict[str, Any],
+        chunk_index: int,
+        total_chunks: int,
+    ) -> list[dict[str, Any]]:
+        if self.model is None or self.tokenizer is None:
+            return chunk_subtopics
+
+        chunk_payload = json.dumps(chunk_subtopics, indent=2)
+        context_payload = json.dumps(
+            {
+                "figures": book_context.get("figures", [])[:8],
+                "equations": book_context.get("equations", [])[:8],
+                "text_preview": book_context.get("text_preview", [])[:4],
+            },
+            indent=2,
+        )
+        prompt = f"""
+Convert this textbook chunk into a structured animation storyboard for Manim.
+This is chunk {chunk_index} of {total_chunks} from one longer book.
+
+Return ONLY a JSON array. One output object per input subtopic.
+Each object MUST have:
+- title: short section title
+- content: list of 2 to 4 short teaching beats
+- full_coverage_points: list of 3 to 6 concise coverage points
+- equations: list of plain-text equations or symbols if relevant
+- figure_notes: list of at most 2 short figure cues
+- misconception: one likely student misunderstanding
+- animation_goal: one visual teaching instruction
+
+Rules:
+- Preserve the original order.
+- Cover all concepts from the input chunk.
+- Keep text concise, visual, and classroom-friendly.
+- Do not omit subtopics.
+- Do not output Python code.
+- Do not wrap the JSON in explanations.
+
+Book context:
+{context_payload}
+
+Chunk subtopics:
+{chunk_payload}
+"""
+        raw = self._generate_text(
+            "You are Gemma acting as an expert lesson planner for animation-rich educational videos. You preserve full coverage while making each section concise and visual.",
+            prompt,
+            max_new_tokens=4096,
+        )
+        parsed = self._extract_json_payload(raw)
+        if not isinstance(parsed, list) or not parsed:
+            raise RuntimeError(f"Chunk {chunk_index} storyboard generation returned invalid JSON")
+        if len(parsed) != len(chunk_subtopics):
+            raise RuntimeError(
+                f"Chunk {chunk_index} storyboard count mismatch: expected {len(chunk_subtopics)}, got {len(parsed)}"
+            )
+        return parsed
+
+    def _generate_storyboard_for_book(self, data: dict[str, Any]) -> dict[str, Any]:
+        subtopics = data.get("subtopics", [])
+        book_context = data.get("book_context", {})
+        chunks = self._chunk_subtopics(subtopics)
+        compiled_subtopics: list[dict[str, Any]] = []
+        for index, chunk in enumerate(chunks, start=1):
+            chunk_storyboard = self._generate_storyboard_chunk(
+                chunk,
+                book_context,
+                chunk_index=index,
+                total_chunks=len(chunks),
+            )
+            for fallback, generated in zip(chunk, chunk_storyboard):
+                merged = dict(fallback)
+                if isinstance(generated, dict):
+                    merged.update({key: value for key, value in generated.items() if value})
+                compiled_subtopics.append(merged)
+
+        merged_data = dict(data)
+        merged_data["subtopics"] = compiled_subtopics
+        return merged_data
+
     def _template_script_combined(self, data: dict[str, Any]) -> str:
         subtopics = data.get("subtopics", [])
         book_context = data.get("book_context", {})
@@ -167,8 +267,8 @@ class ManimGenerator:
 
         for i, subtopic in enumerate(subtopics):
             title = self._sanitize_text(subtopic.get("title", f"Topic {i+1}"))
-            coverage_points = self._normalize_chunks(subtopic.get("full_coverage_points", subtopic.get("content", [])), max_items=5)
-            display_chunks = self._normalize_chunks(subtopic.get("content", coverage_points), max_items=3)
+            coverage_points = self._normalize_chunks(subtopic.get("full_coverage_points", subtopic.get("content", [])), max_items=6)
+            display_chunks = self._normalize_chunks(subtopic.get("content", coverage_points), max_items=4)
             equations = [self._sanitize_text(str(eq)) for eq in (subtopic.get("equations") or [])]
             misconception = self._sanitize_text(subtopic.get("misconception", ""))
             animation_goal = self._sanitize_text(subtopic.get("animation_goal", "Use a visual transformation to explain the idea clearly."))
@@ -183,7 +283,7 @@ class ManimGenerator:
             narration = " ".join(
                 [
                     f"Topic: {title}.",
-                    *display_chunks,
+                    *coverage_points[:3],
                     f"Animation goal: {animation_goal}.",
                     f"Common misconception: {misconception}.",
                 ]
@@ -263,6 +363,9 @@ class ManimGenerator:
     ) -> str:
         if self.model is None or self.tokenizer is None:
             return self._template_script_combined(data)
+        if self._should_chunk_book(data):
+            storyboard_data = self._generate_storyboard_for_book(data)
+            return self._template_script_combined(storyboard_data)
 
         subtopics_str = json.dumps(data.get("subtopics", []), indent=2)
         book_context_str = json.dumps(data.get("book_context", {}), indent=2)

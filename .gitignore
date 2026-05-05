@@ -5,7 +5,7 @@ __pycache__/
 
 # Manim / Media outputs
 media/
-Claude/media/
+Claude/
 
 # Workspace / Generated Directories
 WorkDir_*/

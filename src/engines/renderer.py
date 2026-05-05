@@ -98,7 +98,6 @@ class RenderEngine:
             "-c:a", "aac",
             "-map", "0:v:0",
             "-map", "1:a:0",
-            "-shortest",
             str(final_path)
         ]
         
