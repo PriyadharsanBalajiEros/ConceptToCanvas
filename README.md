@@ -1,5 +1,5 @@
 <div align="center">
-  <h1>🚀 ConceptToCanvas</h1>
+  <h1> ConceptToCanvas</h1>
   <p><strong>An Autonomous Educational Video Generation Pipeline</strong></p>
 </div>
 
