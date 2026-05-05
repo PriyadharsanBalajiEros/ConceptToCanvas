@@ -7,7 +7,7 @@
 
 ## 📖 Overview
 
-**ConceptToCanvas** (formerly Project-M) is an end-to-end automated pipeline designed to transform standard educational textbooks (like NCERT Mathematics PDFs) into high-quality, animated video tutorials. 
+**ConceptToCanvas**  is an end-to-end automated pipeline designed to transform standard educational textbooks (like NCERT Mathematics PDFs) into high-quality, animated video tutorials. 
 
 Built with a focus on STEM education, the system handles the entire workflow—from parsing complex math equations to final video rendering—with **zero human intervention**.
 
