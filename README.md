@@ -1,6 +1,6 @@
 <div align="center">
-  <h1>🚀 ConceptToCanvas (Project-M)</h1>
-  <p><strong>An Autonomous AI-Driven Educational Video Generation Pipeline</strong></p>
+  <h1>🚀 ConceptToCanvas</h1>
+  <p><strong>An Autonomous Educational Video Generation Pipeline</strong></p>
 </div>
 
 ---
